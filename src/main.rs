@@ -8,6 +8,7 @@ mod cli;
 mod error;
 mod harness;
 mod link;
+mod status;
 
 fn main() -> ExitCode {
     let cli: Cli = argh::from_env();

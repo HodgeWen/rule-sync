@@ -4,6 +4,7 @@ use argh::FromArgs;
 
 use crate::error::Result;
 use crate::link;
+use crate::status;
 
 /// 把 ~/.agents/AGENTS.md 软链接到各 AI harness 的全局规则位置。
 #[derive(Debug, FromArgs)]
@@ -19,6 +20,7 @@ pub struct Cli {
 pub enum Command {
     Link(Link),
     Unlink(Unlink),
+    Status(Status),
 }
 
 /// 为需要建链的 harness 建软链接。
@@ -35,10 +37,16 @@ pub struct Link {
 #[argh(subcommand, name = "unlink")]
 pub struct Unlink {}
 
+/// 只读汇总各 harness 的链接状态。
+#[derive(Debug, FromArgs)]
+#[argh(subcommand, name = "status")]
+pub struct Status {}
+
 /// 按子命令分发；`main` 只负责解析参数与映射退出码。
 pub fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Link(link) => link::create_all(link.force),
         Command::Unlink(_) => link::remove_all(),
+        Command::Status(_) => status::run(),
     }
 }
