@@ -12,7 +12,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// 全部可恢复错误的集合。
 #[derive(Debug)]
-#[allow(dead_code)] // Io / SourceMissing / TargetOccupied / LinkFailed 由 P2 起的链接操作构造
 pub enum Error {
     /// 文件系统操作失败
     Io {
@@ -33,6 +32,11 @@ pub enum Error {
         /// 被占用的目标路径
         path: PathBuf,
     },
+    /// 目标位置是目录或特殊文件，不替换
+    UnsupportedTarget {
+        /// 目标路径
+        path: PathBuf,
+    },
     /// 建立软链接失败
     LinkFailed {
         /// 目标路径
@@ -40,10 +44,12 @@ pub enum Error {
         /// 底层错误
         source: io::Error,
     },
-    /// 子命令尚未实现
-    NotImplemented {
-        /// 子命令名
-        command: &'static str,
+    /// 解析不出用户主目录
+    HomeMissing,
+    /// 部分 harness 处理失败，其余已处理
+    PartialFailure {
+        /// 失败项数量
+        failed: usize,
     },
 }
 
@@ -63,12 +69,16 @@ impl fmt::Display for Error {
                 "目标位置是真实文件：{}，确认替换请加 --force",
                 path.display()
             ),
+            Error::UnsupportedTarget { path } => write!(
+                f,
+                "目标位置是目录或特殊文件：{}，请手动处理后再试",
+                path.display()
+            ),
             Error::LinkFailed { path, source } => {
                 write!(f, "建立软链接失败：{}（{source}）", path.display())
             }
-            Error::NotImplemented { command } => {
-                write!(f, "{command} 子命令尚未实现")
-            }
+            Error::HomeMissing => write!(f, "无法确定用户主目录：HOME 与 USERPROFILE 均未设置"),
+            Error::PartialFailure { failed } => write!(f, "{failed} 个 harness 处理失败"),
         }
     }
 }
@@ -79,7 +89,9 @@ impl StdError for Error {
             Error::Io { source, .. } | Error::LinkFailed { source, .. } => Some(source),
             Error::SourceMissing { .. }
             | Error::TargetOccupied { .. }
-            | Error::NotImplemented { .. } => None,
+            | Error::UnsupportedTarget { .. }
+            | Error::HomeMissing
+            | Error::PartialFailure { .. } => None,
         }
     }
 }
@@ -103,8 +115,12 @@ mod tests {
         );
         assert!(occupied.to_string().contains("--force"));
 
-        let unimplemented = Error::NotImplemented { command: "link" };
-        assert_eq!(unimplemented.to_string(), "link 子命令尚未实现");
+        let partial = Error::PartialFailure { failed: 2 };
+        assert_eq!(partial.to_string(), "2 个 harness 处理失败");
+        assert!(partial.source().is_none());
+
+        let no_home = Error::HomeMissing;
+        assert!(no_home.to_string().contains("主目录"));
     }
 
     /// `Io` 变体保留底层错误来源。

@@ -1,10 +1,8 @@
 //! harness 静态注册表：标识、展示名、全局规则路径、重定向环境变量。
 //!
 //! 全局规则的路径字面量只允许出现在本模块，其它模块一律经 [`Harness::target_path`] 取路径。
-// 注册表与路径解析在 P1 只有单测消费，链接 / 状态 / 诊断模块接入后才有运行时调用方；
-// 待 P2 起接上调用方后删除本行。
-#![allow(dead_code)]
 
+use std::env;
 use std::path::{Path, PathBuf};
 
 /// 事实源相对 home 的位置。
@@ -83,6 +81,22 @@ impl Harness {
 /// 事实源路径：`<home>/.agents/AGENTS.md`。
 pub fn source_path(home: &Path) -> PathBuf {
     home.join(SOURCE_RELATIVE_PATH)
+}
+
+/// 用户主目录：`HOME`，Windows 上回落到 `USERPROFILE`。
+///
+/// 两者都缺失或为空时返回 `None`，由调用方报错，不做猜测式回落。
+pub fn home_dir() -> Option<PathBuf> {
+    home_dir_from(|name| env::var(name).ok())
+}
+
+/// [`home_dir`] 的实现，环境变量由调用方注入，便于单测。
+fn home_dir_from(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let candidates = ["HOME", "USERPROFILE"];
+    candidates
+        .iter()
+        .find_map(|name| env(name).filter(|value| !value.is_empty()))
+        .map(PathBuf::from)
 }
 
 /// 注册表，顺序与 `ARCHITECTURE.md` 的 harness 表一致。
@@ -388,5 +402,27 @@ mod tests {
             source_path(&home()),
             home().join(".agents").join("AGENTS.md")
         );
+    }
+
+    /// home 取 `HOME`，缺失时回落 `USERPROFILE`，空串与两者皆缺视为没有 home。
+    #[test]
+    fn home_dir_prefers_home_then_userprofile() {
+        let both = env_of(&[("HOME", "/home/tester"), ("USERPROFILE", "/Users/tester")]);
+        assert_eq!(home_dir_from(both).as_deref(), Some(home().as_path()));
+
+        let only_profile = env_of(&[("USERPROFILE", "/Users/tester")]);
+        assert_eq!(
+            home_dir_from(only_profile),
+            Some(PathBuf::from("/Users/tester"))
+        );
+
+        let empty_home = env_of(&[("HOME", ""), ("USERPROFILE", "/Users/tester")]);
+        assert_eq!(
+            home_dir_from(empty_home),
+            Some(PathBuf::from("/Users/tester")),
+            "空串应按未设置处理"
+        );
+
+        assert_eq!(home_dir_from(env_of(&[])), None);
     }
 }

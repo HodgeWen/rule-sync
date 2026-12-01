@@ -1,6 +1,9 @@
-//! `argh` 参数结构：顶层 [`Cli`] 与子命令 enum [`Command`]。
+//! `argh` 参数结构（[`Cli`]、[`Command`]）与子命令分发（[`run`]）。
 
 use argh::FromArgs;
+
+use crate::error::Result;
+use crate::link;
 
 /// 把 ~/.agents/AGENTS.md 软链接到各 AI harness 的全局规则位置。
 #[derive(Debug, FromArgs)]
@@ -31,3 +34,11 @@ pub struct Link {
 #[derive(Debug, FromArgs)]
 #[argh(subcommand, name = "unlink")]
 pub struct Unlink {}
+
+/// 按子命令分发；`main` 只负责解析参数与映射退出码。
+pub fn run(cli: Cli) -> Result<()> {
+    match cli.command {
+        Command::Link(link) => link::create_all(link.force),
+        Command::Unlink(_) => link::remove_all(),
+    }
+}

@@ -1,39 +1,21 @@
-//! 入口：解析参数、分发子命令、把 [`Error`] 映射为退出码。
+//! 入口：解析参数、交给 [`cli::run`] 分发、把 [`Error`] 映射为退出码。
 
 use std::process::ExitCode;
 
-use crate::cli::{Cli, Command};
-use crate::error::{Error, Result};
+use crate::cli::Cli;
 
 mod cli;
 mod error;
 mod harness;
+mod link;
 
 fn main() -> ExitCode {
     let cli: Cli = argh::from_env();
-    match run(cli.command) {
+    match cli::run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("rule-sync: {error}");
             ExitCode::FAILURE
         }
     }
-}
-
-/// 分发到各子命令入口。
-fn run(command: Command) -> Result<()> {
-    match command {
-        Command::Link(link) => link_entry(link.force),
-        Command::Unlink(_) => unlink_entry(),
-    }
-}
-
-/// `link` 入口，本阶段尚未接入建链行为。
-fn link_entry(_force: bool) -> Result<()> {
-    Err(Error::NotImplemented { command: "link" })
-}
-
-/// `unlink` 入口，本阶段尚未接入删链行为。
-fn unlink_entry() -> Result<()> {
-    Err(Error::NotImplemented { command: "unlink" })
 }
