@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use crate::cli::Cli;
 
 mod cli;
+mod doctor;
 mod error;
 mod harness;
 mod link;

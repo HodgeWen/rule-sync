@@ -11,10 +11,12 @@
 │   ├── harness.rs     # harness 注册表：标识、全局路径、重定向环境变量、home 与事实源路径
 │   ├── link.rs        # 软链判定 / 建立 / 删除，link 与 unlink 的编排
 │   ├── status.rs      # 只读汇总各 harness 状态，输出固定词表
+│   ├── doctor.rs      # 诊断四类异常并给修复命令，Cursor 给替代方案
 │   └── error.rs       # 统一错误 enum 与 Result 别名
 └── tests/
     ├── link.rs        # link / unlink 端到端测试（临时 HOME 内起子进程）
-    └── status.rs      # status 端到端测试：四种状态前置 + 只读性快照
+    ├── status.rs      # status 端到端测试：四种状态前置 + 只读性快照
+    └── doctor.rs      # doctor 端到端测试：四类异常 + 全正常前置
 ```
 
 ## 模块
@@ -26,9 +28,8 @@
 | Harness 注册表 | `src/harness.rs` | harness 标识、全局规则路径与重定向环境变量、home 与事实源路径解析 | `HARNESSES`、`Harness::target_path`、`source_path`、`home_dir` |
 | 链接 | `src/link.rs` | 目标状态判定、建链 / 删链、逐项输出与失败汇总 | `Target`、`inspect`、`ensure`、`remove`、`create_all`、`remove_all` |
 | 状态 | `src/status.rs` | 遍历注册表只读汇总，`Target` 映射到固定状态词表并逐项输出 | `State`、`State::word`、`run` |
+| 诊断 | `src/doctor.rs` | 只读诊断事实源与各建链项，输出原因 + 一行修复命令，Cursor 给替代方案，有异常时退出码 1 | `run` |
 | 错误 | `src/error.rs` | 全项目统一错误 enum，实现 `Display` + `std::error::Error` | `Error`、`Result` |
-
-`doctor` 模块尚未建立，随其实现阶段加入本表。
 
 ## 依赖
 
@@ -38,12 +39,16 @@ graph TD
   main --> error
   cli --> link
   cli --> status
+  cli --> doctor
   cli --> error
   link --> harness
   link --> error
   status --> link
   status --> harness
   status --> error
+  doctor --> link
+  doctor --> harness
+  doctor --> error
 ```
 
 ## 关键路径
@@ -55,6 +60,8 @@ graph TD
 `unlink`：同样定位 home 与事实源，逐项 `remove`，只删指向事实源的软链；真实文件、错指向软链、缺失位置计入跳过；无可删项仍成功。
 
 `status`：`home_dir()` + `source_path(home)` 定位后遍历 `HARNESSES`；`Native` / `Unsupported` 直接映射 `原生读取` / `不支持` 且不碰文件系统；`Mode::Link` 经 `Harness::target_path` 取路径后交给 `link::inspect`，`Target` 映射为 `Linked` / `Missing` / `WrongTarget` / `RealFile`（目录等 `Other` 与 `RealFile` 一并归 `被真实文件占用`），由 `state.word()` 取词打印展示名、标识、目标路径与状态词；除 `HomeMissing` 与读取元数据失败外一律退出码 0。
+
+`doctor`：`home_dir()` + `source_path(home)` 定位后先用 `is_file()` 判事实源是否存在——缺失时单独打一行「事实源缺失 + 创建命令」并计 1 项异常，建链项只打「跳过：等待事实源就绪」，避免根因重复计数；事实源就绪时遍历 `HARNESSES`：`Native` 打「原生读取，无需处理」，`Unsupported`（Cursor）打「不支持」并给项目内 `AGENTS.md` / 账户级 User Rules 替代方案且不碰文件系统，`Mode::Link` 经 `link::inspect` 判 `Missing` / `WrongTarget` / `RealFile` / `Other`，分别给 `rule-sync link`、`rule-sync link`、`rule-sync link --force`、手动移走后 `rule-sync link` 的修复命令；每行打印展示名、标识、目标路径、原因、修复建议，无异常打印一行正常结论并退出码 0，有异常返回 `Abnormal { count }` 使退出码为 1。
 
 目标路径解析：`Harness::target_path(home, env)` → 若该 harness 有重定向环境变量且取值非空，用该值（OpenCode 再拼 `opencode/`）→ 否则用 `<home>/<默认目录>` → 拼上规则文件名；`source_path(home)` 给出 `<home>/.agents/AGENTS.md`。
 

@@ -51,6 +51,11 @@ pub enum Error {
         /// 失败项数量
         failed: usize,
     },
+    /// `doctor` 检出异常项，诊断结论已逐行打印
+    Abnormal {
+        /// 异常项数量
+        count: usize,
+    },
 }
 
 impl fmt::Display for Error {
@@ -79,6 +84,7 @@ impl fmt::Display for Error {
             }
             Error::HomeMissing => write!(f, "无法确定用户主目录：HOME 与 USERPROFILE 均未设置"),
             Error::PartialFailure { failed } => write!(f, "{failed} 个 harness 处理失败"),
+            Error::Abnormal { count } => write!(f, "诊断发现 {count} 项异常，修复建议见上"),
         }
     }
 }
@@ -91,7 +97,8 @@ impl StdError for Error {
             | Error::TargetOccupied { .. }
             | Error::UnsupportedTarget { .. }
             | Error::HomeMissing
-            | Error::PartialFailure { .. } => None,
+            | Error::PartialFailure { .. }
+            | Error::Abnormal { .. } => None,
         }
     }
 }
