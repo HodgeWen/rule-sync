@@ -1,0 +1,16 @@
+[package]
+name = "rule-sync"
+version = "0.1.0"
+edition = "2024"
+description = "把 ~/.agents/AGENTS.md 软链接到各 AI harness 的全局规则位置"
+license = "MIT"
+
+[[bin]]
+name = "rule-sync"
+path = "src/main.rs"
+
+[dependencies]
+argh = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
