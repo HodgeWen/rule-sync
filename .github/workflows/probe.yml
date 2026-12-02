@@ -1,0 +1,14 @@
+name: Probe Runners
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [macos-13, macos-14, macos-15, macos-latest]
+    runs-on: ${{ matrix.label }}
+    steps:
+      - run: uname -m && echo "OK ${{ matrix.label }}"
