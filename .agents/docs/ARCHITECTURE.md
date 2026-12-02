@@ -25,7 +25,9 @@
 
 ## 技术架构
 
-单进程 CLI，无网络、无后台服务、无状态存储。事实源固定为 `~/.agents/AGENTS.md`，所有操作都是对该文件向外的软链接增删查。
+单进程 CLI，无后台服务、无状态存储。事实源固定为 `~/.agents/AGENTS.md`，所有链接操作都是对该文件向外的软链接增删查。
+
+网络访问只出现在 `upgrade`：下载 GitHub Release 资产更新自身。全部交给系统 `curl` 子进程，不引入 TLS 依赖，也不做常驻连接。
 
 分层：
 
@@ -33,12 +35,14 @@
 - `harness` — 静态注册表：harness 标识、目标路径模板、是否建链、重定向环境变量
 - `link` — 软链接的建立、删除、判定（不存在 / 正确软链 / 错指向软链 / 真实文件）
 - `status` / `doctor` — 只读汇总与诊断修复建议
+- `upgrade` — Release 资产下载、可选加速源回退、原子替换自身
 
 约束：
 
 - 目标位置存在真实文件（非软链）时默认拒绝覆盖，需 `--force`
 - Windows 用真 symlink，权限不足时报错并提示开发者模式 / 管理员权限，不静默降级为复制
 - home 与重定向环境变量（`CODEX_HOME`、`KIMI_CODE_HOME`、`DSH_HOME`、`CLAUDE_CONFIG_DIR`、`XDG_CONFIG_HOME`）有值时优先用其值
+- `upgrade` 先下到同目录临时文件再 `rename`，中断不留半截二进制；加速前缀只是 URL 前缀，可用 `RULE_SYNC_MIRROR` 覆盖或关闭
 
 ### 技术栈
 
@@ -49,9 +53,10 @@
 | 数据 | 文件系统软链接 | 无数据库 |
 | 构建 / 包管理 | Cargo | — |
 | 测试 | `cargo test`：单测（路径解析）+ 集成测试（tempdir 内真实建链） | 不触碰用户真实 home |
-| 部署 | 单二进制 | 发布方式未定 |
+| 网络（仅 `upgrade`） | 系统 `curl` 子进程 | 不引入 TLS 依赖；不做 `cargo install` 式自举 |
+| 部署 | GitHub Release 二进制 | tag 触发 CI 交叉编译五平台；`install.sh` 一键安装 |
 
 ## 未决
 
-- 发布渠道（crates.io / Homebrew / GitHub Release 二进制）未定
 - 是否支持除 `~/.agents/AGENTS.md` 之外的用户自定义事实源路径，未定
+- 是否提供 Homebrew / Scoop 等包管理器渠道，未定

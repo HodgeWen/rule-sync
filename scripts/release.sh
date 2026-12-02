@@ -43,7 +43,7 @@ die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 say "检查工作区"
 [ -z "$(git status --porcelain)" ] || die "工作区不干净，先提交或清理"
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
-[ "$BRANCH" = "main" ] || die "请在 main 分支发版（当前 $BRANCH）"
+[ "$BRANCH" = "main" ] || die "请在 main 分支发版（当前 ${BRANCH}）"
 
 if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
 	die "tag $TAG 已存在；已发布的版本号不可复用，请换新版本号"
@@ -107,6 +107,6 @@ say "推送提交与 tag"
 git push origin "$BRANCH"
 git push origin "$TAG"
 
-say "已推送 $TAG，CI 正在构建五个平台的二进制并创建 Release"
+say "已推送 ${TAG}，CI 正在构建五个平台的二进制并创建 Release"
 say "跟踪：gh run watch \$(gh run list --workflow=release.yml --limit=1 --json databaseId --jq '.[0].databaseId')"
 say "验证：gh release view $TAG"

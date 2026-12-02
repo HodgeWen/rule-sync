@@ -49,7 +49,7 @@ jobs:
         shell: bash
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          manifest=$(cargo metadata --no-deps --format-version 1 | tr ',' '\n' | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | head -1)
+          manifest=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
           if [ "$tag" != "$manifest" ]; then
             echo "tag v$tag 与 Cargo.toml 版本 $manifest 不一致" >&2
             exit 1
@@ -71,19 +71,18 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
           asset="rule-sync-${version}-${{ matrix.target }}${ext}"
           cp "target/${{ matrix.target }}/release/rule-sync${ext}" "$asset"
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            certutil -hashfile "$asset" SHA256 | sed -n '2p' | tr -d ' \r' > "$asset.sha256"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$asset" | cut -d' ' -f1 > "$asset.sha256"
           else
             shasum -a 256 "$asset" | cut -d' ' -f1 > "$asset.sha256"
           fi
-          echo "$asset" > asset-name.txt
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
           path: |
             rule-sync-*
-            asset-name.txt
+          if-no-files-found: error
 
   test:
     name: 测试
@@ -111,11 +110,32 @@ jobs:
           merge-multiple: true
 
       - name: 汇总校验和
+        shell: bash
         run: |
           cd dist
-          cat *.sha256 > SHA256SUMS
-          sed -n '/^- [0-9a-f]\{7\}/p' CHANGELOG.md | head -30 > release-notes.md || true
+          : > SHA256SUMS
+          for sum in *.sha256; do
+            asset="${sum%.sha256}"
+            printf '%s  %s\n' "$(cat "$sum")" "$asset" >> SHA256SUMS
+          done
+          rm -f *.sha256
           ls -l
+
+      - name: 准备 Release 正文
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # 取出 CHANGELOG 里当前版本那一节，到下一个 "## [" 之前
+          awk -v ver="$version" '
+            $0 ~ "^## \\[" ver "\\]" { inside = 1; next }
+            inside && /^## \[/ { exit }
+            inside { print }
+          ' CHANGELOG.md > dist/release-notes.md
+          if [ ! -s dist/release-notes.md ]; then
+            echo "CHANGELOG.md 里没有 $version 一节，Release 正文留空" >&2
+            : > dist/release-notes.md
+          fi
+          cat dist/release-notes.md
 
       - name: 发布
         uses: softprops/action-gh-release@v2

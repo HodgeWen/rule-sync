@@ -170,32 +170,44 @@ fn curl(args: &[&str], url: &str) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// 按策略依次尝试各源，任一成功即返回。
+/// 按策略依次尝试各源，任一成功即返回；全部失败时上报最后一个错误。
 fn try_sources<T>(
     url: &str,
     policy: &MirrorPolicy,
     mut attempt: impl FnMut(&str) -> Result<T>,
 ) -> Result<T> {
-    let mut last = String::new();
+    let mut last: Option<Error> = None;
     for candidate in policy.source_urls(url) {
         match attempt(&candidate) {
             Ok(value) => return Ok(value),
             // curl 本身不存在，换源也没用，立即上报。
-            Err(Error::CurlMissing) => return Err(Error::CurlMissing),
-            Err(error) => last = error.to_string(),
+            Err(error @ Error::CurlMissing) => return Err(error),
+            Err(error) => last = Some(error),
         }
     }
-    Err(Error::DownloadFailed {
-        url: url.to_owned(),
-        reason: last,
+    Err(match last {
+        // 报原始地址，不暴露内部拼接的镜像 URL，便于用户复制。
+        Some(Error::DownloadFailed { reason, .. }) => Error::DownloadFailed {
+            url: url.to_owned(),
+            reason,
+        },
+        Some(error) => error,
+        None => Error::DownloadFailed {
+            url: url.to_owned(),
+            reason: "没有可用的下载源".to_owned(),
+        },
     })
 }
 
 /// 查询最新版本号。
+///
+/// 逐个源尝试：直连拿到的最终地址可能不含版本 tag（比如仓库还没有 Release），
+/// 这时继续试下一个源，而不是直接失败。
 pub fn fetch_latest_version(policy: &MirrorPolicy) -> Result<String> {
     let url = latest_url();
-    let stdout = try_sources(&url, policy, |candidate| {
-        curl(
+    let mut last: Option<Error> = None;
+    for candidate in policy.source_urls(&url) {
+        match curl(
             &[
                 "-fsSL",
                 "-o",
@@ -207,13 +219,21 @@ pub fn fetch_latest_version(policy: &MirrorPolicy) -> Result<String> {
                 "--max-time",
                 MAX_TIME,
             ],
-            candidate,
-        )
-    })?;
-    let effective = String::from_utf8_lossy(&stdout);
-    version_from_effective_url(effective.trim())
-        .map(str::to_owned)
-        .ok_or(Error::VersionUnknown)
+            &candidate,
+        ) {
+            Ok(stdout) => {
+                let effective = String::from_utf8_lossy(&stdout);
+                if let Some(version) = version_from_effective_url(effective.trim()) {
+                    return Ok(version.to_owned());
+                }
+                // 该源没给出可解析的 tag，换下一个。
+                last = Some(Error::VersionUnknown);
+            }
+            Err(error @ Error::CurlMissing) => return Err(error),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.unwrap_or(Error::VersionUnknown))
 }
 
 /// 下载资产到 `dest`。
@@ -429,6 +449,19 @@ mod tests {
             None
         );
         assert_eq!(version_from_effective_url(""), None);
+    }
+
+    /// 没有 Release 时 GitHub 把 /latest 落到 /releases，解析必须失败而不是给出假版本。
+    #[test]
+    fn version_from_effective_url_rejects_bare_releases_page() {
+        assert_eq!(
+            version_from_effective_url("https://github.com/o/r/releases"),
+            None
+        );
+        assert_eq!(
+            version_from_effective_url("https://github.com/o/r/releases/tag/"),
+            None
+        );
     }
 
     /// 临时文件与目标同目录，替换后不残留下载文件。

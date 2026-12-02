@@ -25,13 +25,13 @@ case "$os" in
 Darwin) os_part="apple-darwin" ;;
 Linux) os_part="unknown-linux-gnu" ;;
 MINGW* | MSYS* | CYGWIN*) os_part="pc-windows-msvc" ;;
-*) err "不支持的系统：$os（可选：macOS、Linux、Windows）" ;;
+*) err "不支持的系统：${os}（可选：macOS、Linux、Windows）" ;;
 esac
 
 case "$arch" in
 arm64 | aarch64) arch_part="aarch64" ;;
 x86_64 | amd64) arch_part="x86_64" ;;
-*) err "不支持的架构：$arch（可选：arm64、x86_64）" ;;
+*) err "不支持的架构：${arch}（可选：arm64、x86_64）" ;;
 esac
 
 # Windows 的 x86_64 用 msvc 后缀，aarch64 没有官方构建
@@ -116,7 +116,7 @@ if [ "${RULE_SYNC_NO_VERIFY:-0}" != "1" ]; then
 			say "提示：系统没有 shasum / sha256sum，跳过校验"
 		fi
 		if [ -n "$actual" ] && [ "$actual" != "$expected" ]; then
-			err "SHA256 校验失败：期望 $expected，实际 $actual"
+			err "SHA256 校验失败：期望 ${expected}，实际 ${actual}"
 		fi
 	else
 		say "提示：该版本没有校验和文件，跳过校验"
