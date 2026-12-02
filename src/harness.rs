@@ -100,7 +100,7 @@ fn home_dir_from(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 }
 
 /// 注册表，顺序与 `ARCHITECTURE.md` 的 harness 表一致。
-pub const HARNESSES: [Harness; 8] = [
+pub const HARNESSES: [Harness; 10] = [
     Harness {
         id: "claude-code",
         name: "Claude Code",
@@ -151,6 +151,25 @@ pub const HARNESSES: [Harness; 8] = [
         }),
     },
     Harness {
+        id: "trae-cn",
+        name: "Trae (CN)",
+        mode: Mode::Link,
+        default_dir: Some(".trae-cn/user_rules"),
+        file_name: Some("AGENTS.md"),
+        redirect: None,
+    },
+    Harness {
+        id: "workbuddy",
+        name: "WorkBuddy",
+        mode: Mode::Link,
+        default_dir: Some(".workbuddy/rules"),
+        file_name: Some("AGENTS.md"),
+        redirect: Some(Redirect {
+            env: "WORKBUDDY_CONFIG_DIR",
+            subdir: "rules",
+        }),
+    },
+    Harness {
         id: "kimi-code",
         name: "Kimi Code",
         mode: Mode::Native,
@@ -175,6 +194,7 @@ pub const HARNESSES: [Harness; 8] = [
     Harness {
         id: "cursor",
         name: "Cursor",
+        // Cursor 只支持项目内 AGENTS.md 与账户级 User Rules，没有全局文件位置。
         mode: Mode::Unsupported,
         default_dir: None,
         file_name: None,
@@ -214,9 +234,9 @@ mod tests {
             .expect("该 harness 应有全局规则路径")
     }
 
-    /// 注册表含架构文档列出的八项，顺序一致。
+    /// 注册表含架构文档列出的十项，顺序一致。
     #[test]
-    fn registry_lists_all_eight_harnesses() {
+    fn registry_lists_all_ten_harnesses() {
         let ids: Vec<&str> = HARNESSES.iter().map(|harness| harness.id).collect();
         assert_eq!(
             ids,
@@ -226,6 +246,8 @@ mod tests {
                 "antigravity",
                 "zcode",
                 "opencode",
+                "trae-cn",
+                "workbuddy",
                 "kimi-code",
                 "deepseek-harness",
                 "cursor",
@@ -251,7 +273,7 @@ mod tests {
         assert_eq!(unsupported, ["cursor"]);
     }
 
-    /// 五个重定向变量未设置时回落到默认 home 路径。
+    /// 六个重定向变量未设置时回落到默认 home 路径。
     #[test]
     fn redirect_unset_falls_back_to_home() {
         let no_env = env_of(&[]);
@@ -277,7 +299,7 @@ mod tests {
         );
     }
 
-    /// 无重定向变量的 Antigravity、ZCode 走默认路径。
+    /// 无重定向变量的 Antigravity、ZCode、Trae (CN) 走默认路径。
     #[test]
     fn default_paths_without_redirect() {
         let no_env = env_of(&[]);
@@ -289,9 +311,31 @@ mod tests {
             target("zcode", &no_env),
             home().join(".zcode").join("AGENTS.md")
         );
+        assert_eq!(
+            target("trae-cn", &no_env),
+            home().join(".trae-cn").join("user_rules").join("AGENTS.md")
+        );
     }
 
-    /// 五个重定向变量命中时覆盖默认 home。
+    /// WorkBuddy 的用户规则在数据根下的 `rules/` 里，默认 `~/.workbuddy/rules/AGENTS.md`。
+    #[test]
+    fn workbuddy_reads_rules_subdirectory() {
+        let no_env = env_of(&[]);
+        assert_eq!(
+            target("workbuddy", &no_env),
+            home().join(".workbuddy").join("rules").join("AGENTS.md")
+        );
+        assert_eq!(
+            target(
+                "workbuddy",
+                &env_of(&[("WORKBUDDY_CONFIG_DIR", "/opt/workbuddy")])
+            ),
+            Path::new("/opt/workbuddy").join("rules").join("AGENTS.md"),
+            "重定向只换数据根，rules/ 子目录仍然要拼"
+        );
+    }
+
+    /// 六个重定向变量命中时覆盖默认 home。
     #[test]
     fn redirect_set_overrides_home() {
         let cases = [
@@ -370,6 +414,7 @@ mod tests {
             ("opencode", "XDG_CONFIG_HOME"),
             ("kimi-code", "KIMI_CODE_HOME"),
             ("deepseek-harness", "DSH_HOME"),
+            ("workbuddy", "WORKBUDDY_CONFIG_DIR"),
         ];
         let no_env = env_of(&[]);
         for (id, env_name) in cases {

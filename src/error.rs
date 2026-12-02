@@ -86,6 +86,30 @@ pub enum Error {
     },
     /// 没有给出子命令
     NoCommand,
+    /// 交互式选择失败（终端不可用、按键读取失败等）
+    Interactive {
+        /// 底层原因
+        reason: String,
+    },
+    /// `init` 的语言标识不认识
+    UnsupportedLang {
+        /// 用户给的值
+        value: String,
+    },
+    /// `init` 在非终端下没给 `--lang`
+    LangRequired,
+    /// 下载到的模板不是可用的规则正文
+    TemplateInvalid {
+        /// 下载地址
+        url: String,
+    },
+}
+
+impl Error {
+    /// 是否已由命令自身逐行打印过细节；这类错误只用于让退出码非 0，不再重复打一行。
+    pub fn already_reported(&self) -> bool {
+        matches!(self, Self::PartialFailure { .. } | Self::Abnormal { .. })
+    }
 }
 
 impl fmt::Display for Error {
@@ -137,6 +161,18 @@ impl fmt::Display for Error {
                 f,
                 "未指定子命令：可用 link、unlink、status、doctor、upgrade，用 --help 查看用法"
             ),
+            Error::Interactive { reason } => write!(
+                f,
+                "交互式选择失败：{reason}；可改用 --all 跳过交互，或直接用 --only 指定"
+            ),
+            Error::UnsupportedLang { value } => {
+                write!(f, "不支持的语言：{value}；可用 zh（中文）或 en（English）")
+            }
+            Error::LangRequired => write!(f, "未指定语言：非终端下请用 --lang zh 或 --lang en"),
+            Error::TemplateInvalid { url } => write!(
+                f,
+                "下载到的内容不是可用的规则文件：{url}，可能是加速站返回了错误页，稍后重试或改用 RULE_SYNC_MIRROR=off"
+            ),
         }
     }
 }
@@ -157,7 +193,11 @@ impl StdError for Error {
             | Error::CurlMissing
             | Error::DownloadFailed { .. }
             | Error::VersionUnknown
-            | Error::NoCommand => None,
+            | Error::NoCommand
+            | Error::Interactive { .. }
+            | Error::UnsupportedLang { .. }
+            | Error::LangRequired
+            | Error::TemplateInvalid { .. } => None,
         }
     }
 }

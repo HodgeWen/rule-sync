@@ -7,6 +7,8 @@ use std::path::Path;
 use crate::error::{Error, Result};
 use crate::harness::{self, HARNESSES, Harness, Mode};
 use crate::link::{self, Target};
+use crate::output::{self, Cell, Line, Tone};
+use crate::selection;
 
 /// 状态词：已是指向事实源的软链。
 pub const LINKED: &str = "已链接";
@@ -20,6 +22,8 @@ pub const OCCUPIED: &str = "被真实文件占用";
 pub const NATIVE: &str = "原生读取";
 /// 状态词：harness 官方没有全局规则位置。
 pub const UNSUPPORTED: &str = "不支持";
+/// 状态词：harness 可建链但被用户取消勾选。
+pub const UNSELECTED: &str = "未选择";
 
 /// `status` 输出的状态，取值限定在固定词表内。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +40,8 @@ pub enum State {
     Native,
     /// 对应 [`UNSUPPORTED`]
     Unsupported,
+    /// 对应 [`UNSELECTED`]
+    Unselected,
 }
 
 impl From<Target> for State {
@@ -52,18 +58,34 @@ impl From<Target> for State {
 }
 
 impl State {
-    /// 该状态在固定词表里的词。
-    pub fn word(self) -> &'static str {
+    /// 该状态在固定词表里的词；只在单测里直接断言词表。
+    #[cfg(test)]
+    fn word(self) -> &'static str {
+        self.word_and_tone().0
+    }
+
+    /// 词表与语气一一对应，合成一处避免两个开关各自漂移。
+    fn word_and_tone(self) -> (&'static str, Tone) {
         match self {
-            Self::Linked => LINKED,
-            Self::Missing => MISSING,
-            Self::WrongTarget => WRONG_TARGET,
-            Self::Occupied => OCCUPIED,
-            Self::Native => NATIVE,
-            Self::Unsupported => UNSUPPORTED,
+            Self::Linked => (LINKED, Tone::Good),
+            Self::Missing => (MISSING, Tone::Warn),
+            Self::WrongTarget => (WRONG_TARGET, Tone::Warn),
+            Self::Occupied => (OCCUPIED, Tone::Warn),
+            Self::Native => (NATIVE, Tone::Muted),
+            Self::Unsupported => (UNSUPPORTED, Tone::Muted),
+            Self::Unselected => (UNSELECTED, Tone::Muted),
         }
     }
+
+    /// 输出用的单元格：状态词按语气着色。
+    fn cell(self) -> Cell {
+        let (word, tone) = self.word_and_tone();
+        Cell::toned(tone, word)
+    }
 }
+
+/// 表格的列名。
+const HEADERS: [&str; 3] = ["工具", "路径", "状态"];
 
 /// `status` 命令：每个 harness 输出一行，正常路径（含全部未链接）退出码 0。
 ///
@@ -71,35 +93,39 @@ impl State {
 pub fn run() -> Result<()> {
     let home = harness::home_dir().ok_or(Error::HomeMissing)?;
     let source = harness::source_path(&home);
+    let selection = selection::Selection::load(&home)?;
     let env = |name: &str| std::env::var(name).ok();
 
+    let mut rows = Vec::with_capacity(HARNESSES.len());
     for harness in &HARNESSES {
         match harness.mode {
             // 原生读取与不支持的项没有目标路径，不碰文件系统。
-            Mode::Native => report(harness, None, State::Native),
-            Mode::Unsupported => report(harness, None, State::Unsupported),
+            Mode::Native => rows.push(report(&home, harness, None, State::Native)),
+            Mode::Unsupported => rows.push(report(&home, harness, None, State::Unsupported)),
+            // 取消勾选的项即使存在软链也不再报告状态，避免暗示它仍需维护。
+            Mode::Link if !selection.includes(harness.id) => {
+                rows.push(report(&home, harness, None, State::Unselected));
+            }
             Mode::Link => {
                 let path = harness
                     .target_path(&home, env)
                     .expect("建链项应有全局规则路径");
                 let state = State::from(link::inspect(&path, &source)?);
-                report(harness, Some(&path), state);
+                rows.push(report(&home, harness, Some(&path), state));
             }
         }
+    }
+    output::print_table(&HEADERS, &rows);
+    if !selection.skipped_names().is_empty() {
+        println!();
+        println!("{}", selection.describe());
     }
     Ok(())
 }
 
-/// 打印一行：展示名、标识、解析后的目标路径（不建链的项为 `-`）、状态词。
-fn report(harness: &Harness, path: Option<&Path>, state: State) {
-    let path = path.map_or_else(|| "-".to_owned(), |path| path.display().to_string());
-    println!(
-        "{}\t{}\t{}\t{}",
-        harness.name,
-        harness.id,
-        path,
-        state.word()
-    );
+/// 生成一行：展示名、缩写后的目标路径（不建链的项为 `-`）、着色状态词。
+fn report(home: &Path, harness: &Harness, path: Option<&Path>, state: State) -> Line {
+    output::row(harness.name, home, path, state.cell())
 }
 
 #[cfg(test)]

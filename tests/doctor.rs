@@ -1,28 +1,31 @@
 //! `doctor` 的端到端测试：起子进程、注入临时 `HOME`、构造四类异常前置。
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-/// 五个需要建链的 harness 及其相对临时 home 的目标路径。
-const LINKED: [(&str, &str); 5] = [
+/// 七个需要建链的 harness 及其相对临时 home 的目标路径。
+const LINKED: [(&str, &str); 7] = [
     ("Claude Code", ".claude/CLAUDE.md"),
     ("Codex", ".codex/AGENTS.md"),
     ("Antigravity", ".gemini/AGENTS.md"),
     ("ZCode", ".zcode/AGENTS.md"),
     ("OpenCode", ".config/opencode/AGENTS.md"),
+    ("Trae (CN)", ".trae-cn/user_rules/AGENTS.md"),
+    ("WorkBuddy", ".workbuddy/rules/AGENTS.md"),
 ];
 
 /// 原生读取的两个 harness，不属于异常。
 const NATIVE: [(&str, &str); 2] = [("Kimi Code", ".kimi-code"), ("DeepSeek Harness", ".dsh")];
 
 /// 全部重定向变量，测试里一律清空，避免读到真实环境。
-const REDIRECTS: [&str; 5] = [
+const REDIRECTS: [&str; 6] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "XDG_CONFIG_HOME",
+    "WORKBUDDY_CONFIG_DIR",
     "KIMI_CODE_HOME",
     "DSH_HOME",
 ];
@@ -83,9 +86,36 @@ impl Sandbox {
     fn line_of(&self, stdout: &str, name: &str) -> String {
         stdout
             .lines()
-            .find(|line| line.split('\t').next() == Some(name))
+            .find(|line| {
+                line.strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with(' '))
+            })
             .unwrap_or_else(|| panic!("输出应有 {name} 一行：{stdout}"))
             .to_owned()
+    }
+
+    /// 取某个展示名那一行及其缩进的补充说明行（修复建议等）。
+    fn block_of(&self, stdout: &str, name: &str) -> String {
+        let mut lines = stdout.lines().skip_while(|line| {
+            !line
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with(' '))
+        });
+        let mut block = vec![lines.next().unwrap_or_default().to_owned()];
+        block.extend(
+            lines
+                .take_while(|line| line.starts_with(' '))
+                .map(str::to_owned),
+        );
+        block.join("\n")
+    }
+
+    /// 该目标路径在输出里的缩写形式：`~/...`。
+    fn shown_path(&self, relative: &str) -> String {
+        format!(
+            "~{MAIN_SEPARATOR_STR}{}",
+            relative.replace('/', MAIN_SEPARATOR_STR)
+        )
     }
 
     /// 建软链，不依赖 `link` 命令，保持本测试只构造前置。
@@ -100,7 +130,7 @@ impl Sandbox {
         std::os::windows::fs::symlink_file(source, &path).expect("应能建立软链");
     }
 
-    /// 五个目标全部指向事实源，其余项保持正常。
+    /// 七个目标全部指向事实源，其余项保持正常。
     fn link_all(&self) {
         for (_, relative) in LINKED {
             self.make_symlink(&self.source(), relative);
@@ -117,7 +147,7 @@ fn combined(output: &Output) -> String {
     )
 }
 
-/// 五个建链项全部就绪：无异常结论、退出码 0，原生读取与 Cursor 仍各有一行。
+/// 七个建链项全部就绪：无异常结论、退出码 0，原生读取与 Cursor 仍各有一行。
 #[test]
 fn doctor_reports_healthy_home() {
     let sandbox = Sandbox::new();
@@ -138,15 +168,19 @@ fn doctor_reports_healthy_home() {
         let line = sandbox.line_of(&stdout, name);
         assert!(line.contains("已指向事实源"), "{line}");
         assert!(
-            line.contains(&sandbox.target(relative).display().to_string()),
-            "应打印目标路径：{line}"
+            line.contains(&sandbox.shown_path(relative)),
+            "应打印缩写后的目标路径：{line}"
+        );
+        assert!(
+            !line.contains(sandbox.home().to_string_lossy().as_ref()),
+            "不应出现绝对路径：{line}"
         );
     }
     for (name, _) in NATIVE {
         let line = sandbox.line_of(&stdout, name);
         assert!(line.contains("原生读取，无需处理"), "{line}");
     }
-    let cursor = sandbox.line_of(&stdout, "Cursor");
+    let cursor = sandbox.block_of(&stdout, "Cursor");
     assert!(
         cursor.contains("AGENTS.md"),
         "Cursor 行应给替代方案：{cursor}"
@@ -167,16 +201,19 @@ fn doctor_flags_missing_source() {
     let text = combined(&output);
     assert!(!output.status.success(), "事实源缺失应退出码 1：{text}");
 
-    let line = sandbox.line_of(&text, "事实源");
-    assert!(line.contains("事实源缺失"), "应说明事实源缺失：{line}");
+    let block = sandbox.block_of(&text, "事实源");
+    assert!(block.contains("事实源缺失"), "应说明事实源缺失：{block}");
     assert!(
-        line.contains(&sandbox.source().display().to_string()),
-        "应给出事实源路径：{line}"
+        block.contains("~/.agents"),
+        "应给出缩写后的事实源路径：{block}"
     );
-    assert!(line.contains("修复："), "应给修复建议：{line}");
     assert!(
-        line.contains(&format!("创建 {}", sandbox.source().display())),
-        "应给出创建命令：{line}"
+        !block.contains(sandbox.home().to_string_lossy().as_ref()),
+        "不应出现绝对路径：{block}"
+    );
+    assert!(
+        block.contains("rule-sync init"),
+        "应给出可执行的创建方式：{block}"
     );
 
     assert!(
@@ -199,12 +236,13 @@ fn doctor_flags_unlinked_harnesses() {
     assert!(!output.status.success(), "未链接应退出码 1：{text}");
 
     for (name, relative) in LINKED {
-        let line = sandbox.line_of(&text, name);
-        assert!(line.contains("未链接"), "{line}");
-        assert!(line.contains("修复：rule-sync link"), "{line}");
+        let block = sandbox.block_of(&text, name);
+        assert!(block.contains("未链接"), "{block}");
+        assert!(block.contains("修复：rule-sync link"), "{block}");
+        assert!(block.contains(&sandbox.shown_path(relative)), "{block}");
         assert!(
-            line.contains(&sandbox.target(relative).display().to_string()),
-            "{line}"
+            !block.contains(sandbox.home().to_string_lossy().as_ref()),
+            "不应出现绝对路径：{block}"
         );
     }
     assert!(
@@ -229,10 +267,10 @@ fn doctor_flags_wrong_symlink() {
     let text = combined(&output);
     assert!(!output.status.success(), "指向错误应退出码 1：{text}");
 
-    let line = sandbox.line_of(&text, wrong_name);
-    assert!(line.contains("指向错误"), "{line}");
-    assert!(line.contains("修复：rule-sync link"), "{line}");
-    assert!(!line.contains("--force"), "错指向无需 --force：{line}");
+    let block = sandbox.block_of(&text, wrong_name);
+    assert!(block.contains("指向错误"), "{block}");
+    assert!(block.contains("修复：rule-sync link"), "{block}");
+    assert!(!block.contains("--force"), "错指向无需 --force：{block}");
 }
 
 /// 被真实文件占用：报占用并建议 `rule-sync link --force`，退出码 1，文件内容不动。
@@ -251,9 +289,9 @@ fn doctor_flags_real_file_occupying_target() {
     let text = combined(&output);
     assert!(!output.status.success(), "文件占用应退出码 1：{text}");
 
-    let line = sandbox.line_of(&text, occupied_name);
-    assert!(line.contains("被真实文件占用"), "{line}");
-    assert!(line.contains("修复：rule-sync link --force"), "{line}");
+    let block = sandbox.block_of(&text, occupied_name);
+    assert!(block.contains("被真实文件占用"), "{block}");
+    assert!(block.contains("修复：rule-sync link --force"), "{block}");
     assert_eq!(
         fs::read_to_string(&occupied).expect("真实文件应保留"),
         "手写规则\n",
@@ -273,10 +311,14 @@ fn doctor_treats_native_and_unsupported_as_non_issues() {
         output.status.success(),
         "不应因原生读取或不支持而失败：{stdout}"
     );
+    // 表头 + 八行诊断 + 一行 Cursor 替代方案 + 空行 + 结论行。
+    let summary: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("未发现异常"))
+        .collect();
     assert_eq!(
-        stdout.lines().filter(|line| !line.contains('\t')).count(),
-        1,
-        "除结论行外每行都应是某个对象的诊断：{stdout}"
+        summary,
+        ["未发现异常：7 项已链接，2 项原生读取，1 项不支持"]
     );
     assert!(
         !sandbox.home().join(".cursor").exists(),

@@ -1,25 +1,28 @@
 //! `link` / `unlink` 的端到端测试：起子进程、注入临时 `HOME`、只操作 tempdir。
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-/// 五个需要建链的 harness 及其相对临时 home 的目标路径。
-const LINKED: [(&str, &str); 5] = [
+/// 七个需要建链的 harness 及其相对临时 home 的目标路径。
+const LINKED: [(&str, &str); 7] = [
     ("Claude Code", ".claude/CLAUDE.md"),
     ("Codex", ".codex/AGENTS.md"),
     ("Antigravity", ".gemini/AGENTS.md"),
     ("ZCode", ".zcode/AGENTS.md"),
     ("OpenCode", ".config/opencode/AGENTS.md"),
+    ("Trae (CN)", ".trae-cn/user_rules/AGENTS.md"),
+    ("WorkBuddy", ".workbuddy/rules/AGENTS.md"),
 ];
 
 /// 全部重定向变量，测试里一律清空，避免读到真实环境。
-const REDIRECTS: [&str; 5] = [
+const REDIRECTS: [&str; 6] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "XDG_CONFIG_HOME",
+    "WORKBUDDY_CONFIG_DIR",
     "KIMI_CODE_HOME",
     "DSH_HOME",
 ];
@@ -96,6 +99,17 @@ impl Sandbox {
             path.display()
         );
     }
+
+    /// 手写选择文件，模拟交互里取消勾选后保存的结果。
+    fn write_skip(&self, ids: &[&str]) {
+        let path = self.home().join(".agents").join("rule-sync.toml");
+        fs::create_dir_all(path.parent().expect("应有父目录")).expect("应能建目录");
+        let mut text = String::from("[skip]\n");
+        for id in ids {
+            text.push_str(&format!("{id} = false\n"));
+        }
+        fs::write(&path, text).expect("应能写入选择文件");
+    }
 }
 
 /// 子进程输出转成便于断言的单串（stdout + stderr）。
@@ -117,7 +131,7 @@ fn make_symlink(source: &Path, path: &Path) {
     std::os::windows::fs::symlink_file(source, path).expect("应能建立软链");
 }
 
-/// 五项建链成功、父目录自动创建，原生读取与不支持的项不建目录。
+/// 七项建链成功、父目录自动创建，原生读取与不支持的项不建目录。
 #[test]
 fn link_creates_five_links_and_skips_three() {
     let sandbox = Sandbox::new();
@@ -217,7 +231,14 @@ fn link_fails_without_source_and_creates_nothing() {
         sandbox.assert_absent(relative);
     }
     for relative in [
-        ".claude", ".codex", ".gemini", ".zcode", ".config", ".agents",
+        ".claude",
+        ".codex",
+        ".gemini",
+        ".zcode",
+        ".config",
+        ".trae-cn",
+        ".workbuddy",
+        ".agents",
     ] {
         assert!(
             !sandbox.home().join(relative).exists(),
@@ -269,7 +290,7 @@ fn unlink_removes_only_tool_links() {
     );
 }
 
-/// 输出逐项带展示名、目标路径与动作。
+/// 输出逐项带展示名、缩写后的目标路径与动作。
 #[test]
 fn link_prints_one_line_per_harness() {
     let sandbox = Sandbox::new();
@@ -278,12 +299,82 @@ fn link_prints_one_line_per_harness() {
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
 
     for (name, relative) in LINKED {
-        let path = sandbox.target(relative);
         let line = stdout
             .lines()
-            .find(|line| line.starts_with(name))
+            .find(|line| {
+                line.strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with(' '))
+            })
             .unwrap_or_else(|| panic!("输出应有 {name} 一行：{stdout}"));
-        assert!(line.contains(&path.display().to_string()), "{line}");
+        let shown = format!(
+            "~{MAIN_SEPARATOR_STR}{}",
+            relative.replace('/', MAIN_SEPARATOR_STR)
+        );
+        assert!(line.contains(&shown), "路径应缩写为 ~/ 形式：{line}");
         assert!(line.contains("已建链"), "{line}");
+        assert!(
+            !line.contains(sandbox.home().to_string_lossy().as_ref()),
+            "不应出现绝对路径：{line}"
+        );
+    }
+}
+
+/// 保存的排除项会让 `link` 跳过对应 harness，并标注原因。
+#[test]
+fn link_skips_harnesses_excluded_by_selection() {
+    let sandbox = Sandbox::new();
+    sandbox.write_skip(&["zcode", "workbuddy"]);
+
+    let output = sandbox.run(&["link"]);
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(output.status.success(), "link 应成功：{stdout}");
+
+    for (name, relative) in LINKED {
+        if name == "ZCode" || name == "WorkBuddy" {
+            sandbox.assert_absent(relative);
+            continue;
+        }
+        sandbox.assert_linked(relative);
+    }
+    assert!(stdout.contains("未选择"), "应说明是未选择：{stdout}");
+}
+
+/// `--only` 只处理给定 harness，且不改写已有的选择文件。
+#[test]
+fn link_only_targets_named_harnesses() {
+    let sandbox = Sandbox::new();
+
+    let output = sandbox.run(&["link", "--only", "codex,trae-cn"]);
+    let text = combined(&output);
+    assert!(output.status.success(), "link --only 应成功：{text}");
+
+    sandbox.assert_linked(".codex/AGENTS.md");
+    sandbox.assert_linked(".trae-cn/user_rules/AGENTS.md");
+    for (_, relative) in LINKED {
+        if relative == ".codex/AGENTS.md" || relative == ".trae-cn/user_rules/AGENTS.md" {
+            continue;
+        }
+        sandbox.assert_absent(relative);
+    }
+    assert!(
+        !sandbox
+            .home()
+            .join(".agents")
+            .join("rule-sync.toml")
+            .exists(),
+        "--only 不应写入选择文件"
+    );
+}
+
+/// `--all` 无视已保存的排除项，处理全部 harness。
+#[test]
+fn link_all_ignores_saved_selection() {
+    let sandbox = Sandbox::new();
+    sandbox.write_skip(&["zcode"]);
+
+    let output = sandbox.run(&["link", "--all"]);
+    assert!(output.status.success(), "link --all 应成功");
+    for (_, relative) in LINKED {
+        sandbox.assert_linked(relative);
     }
 }

@@ -1,76 +1,17 @@
 //! `upgrade` 命令：从 GitHub Release 下载并替换可执行文件。
 //!
-//! 下载全部交给系统 `curl` 子进程（macOS、Linux、Windows 10+ 均自带），不引入 TLS 依赖，
-//! 保持单二进制分发。加速镜像只是 URL 前缀：默认先直连 GitHub，失败再按 [`MIRRORS`] 顺序重试。
+//! 下载走 [`crate::net`]（系统 `curl` + 加速前缀回退）；本模块只负责版本号、资产名与替换。
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::cli::Upgrade;
 use crate::error::{Error, Result};
+use crate::net::{self, MirrorPolicy};
 
 /// 发布仓库，`{owner}/{name}` 形式。
 const REPO: &str = "HodgeWen/rule-sync";
-
-/// 直连失败后依次尝试的加速前缀。
-const MIRRORS: [&str; 2] = ["https://ghfast.top/", "https://ghproxy.net/"];
-/// 覆盖加速策略的环境变量：`off` 只走直连，其它非空值为唯一前缀。
-const MIRROR_ENV: &str = "RULE_SYNC_MIRROR";
-
-/// 连接超时（秒）：直连不通时尽快失败，交给下一个源。
-const CONNECT_TIMEOUT: &str = "8";
-
-/// 单次下载总超时（秒）。
-const MAX_TIME: &str = "300";
-
-/// 加速策略。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MirrorPolicy {
-    /// 只走直连，不尝试镜像。
-    Direct,
-    /// 先走给定前缀，失败回落直连。
-    Custom(String),
-    /// 先直连，失败后依次尝试 [`MIRRORS`]。
-    Default,
-}
-
-impl MirrorPolicy {
-    /// 按 [`MIRROR_ENV`] 的值决定策略；未设置或空串走默认。
-    pub fn from_env(value: Option<String>) -> Self {
-        let Some(value) = value.map(|value| value.trim().to_owned()) else {
-            return Self::Default;
-        };
-        if value.is_empty() {
-            return Self::Default;
-        }
-        if matches!(
-            value.to_ascii_lowercase().as_str(),
-            "off" | "none" | "direct"
-        ) {
-            return Self::Direct;
-        }
-        if value.ends_with('/') {
-            Self::Custom(value)
-        } else {
-            Self::Custom(format!("{value}/"))
-        }
-    }
-
-    /// 按尝试顺序展开的候选 URL。
-    pub fn source_urls(&self, url: &str) -> Vec<String> {
-        match self {
-            Self::Direct => vec![url.to_owned()],
-            Self::Custom(prefix) => vec![format!("{prefix}{url}"), url.to_owned()],
-            Self::Default => {
-                let mut urls = vec![url.to_owned()];
-                urls.extend(MIRRORS.iter().map(|prefix| format!("{prefix}{url}")));
-                urls
-            }
-        }
-    }
-}
 
 /// 当前平台对应的发布资产后缀（Rust target triple）。
 pub fn platform_suffix() -> Result<&'static str> {
@@ -134,71 +75,6 @@ pub fn version_from_effective_url(url: &str) -> Option<&str> {
     is_version.then_some(version)
 }
 
-/// `curl` 丢弃响应用的设备文件。
-fn dev_null() -> &'static str {
-    if cfg!(windows) { "NUL" } else { "/dev/null" }
-}
-
-/// 调 curl，把失败统一包成 [`Error::DownloadFailed`]。
-fn curl(args: &[&str], url: &str) -> Result<Vec<u8>> {
-    let output = Command::new("curl")
-        .args(args)
-        .arg(url)
-        .output()
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Error::CurlMissing
-            } else {
-                Error::DownloadFailed {
-                    url: url.to_owned(),
-                    reason: error.to_string(),
-                }
-            }
-        })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let reason = stderr
-            .lines()
-            .next()
-            .unwrap_or("curl 退出码非零")
-            .to_owned();
-        return Err(Error::DownloadFailed {
-            url: url.to_owned(),
-            reason,
-        });
-    }
-    Ok(output.stdout)
-}
-
-/// 按策略依次尝试各源，任一成功即返回；全部失败时上报最后一个错误。
-fn try_sources<T>(
-    url: &str,
-    policy: &MirrorPolicy,
-    mut attempt: impl FnMut(&str) -> Result<T>,
-) -> Result<T> {
-    let mut last: Option<Error> = None;
-    for candidate in policy.source_urls(url) {
-        match attempt(&candidate) {
-            Ok(value) => return Ok(value),
-            // curl 本身不存在，换源也没用，立即上报。
-            Err(error @ Error::CurlMissing) => return Err(error),
-            Err(error) => last = Some(error),
-        }
-    }
-    Err(match last {
-        // 报原始地址，不暴露内部拼接的镜像 URL，便于用户复制。
-        Some(Error::DownloadFailed { reason, .. }) => Error::DownloadFailed {
-            url: url.to_owned(),
-            reason,
-        },
-        Some(error) => error,
-        None => Error::DownloadFailed {
-            url: url.to_owned(),
-            reason: "没有可用的下载源".to_owned(),
-        },
-    })
-}
-
 /// 查询最新版本号。
 ///
 /// 逐个源尝试：直连拿到的最终地址可能不含版本 tag（比如仓库还没有 Release），
@@ -207,23 +83,9 @@ pub fn fetch_latest_version(policy: &MirrorPolicy) -> Result<String> {
     let url = latest_url();
     let mut last: Option<Error> = None;
     for candidate in policy.source_urls(&url) {
-        match curl(
-            &[
-                "-fsSL",
-                "-o",
-                dev_null(),
-                "-w",
-                "%{url_effective}",
-                "--connect-timeout",
-                CONNECT_TIMEOUT,
-                "--max-time",
-                MAX_TIME,
-            ],
-            &candidate,
-        ) {
-            Ok(stdout) => {
-                let effective = String::from_utf8_lossy(&stdout);
-                if let Some(version) = version_from_effective_url(effective.trim()) {
+        match net::latest_redirect(&candidate) {
+            Ok(effective) => {
+                if let Some(version) = version_from_effective_url(&effective) {
                     return Ok(version.to_owned());
                 }
                 // 该源没给出可解析的 tag，换下一个。
@@ -234,45 +96,6 @@ pub fn fetch_latest_version(policy: &MirrorPolicy) -> Result<String> {
         }
     }
     Err(last.unwrap_or(Error::VersionUnknown))
-}
-
-/// 下载资产到 `dest`。
-pub fn download(url: &str, dest: &Path, policy: &MirrorPolicy) -> Result<()> {
-    try_sources(url, policy, |candidate| download_once(candidate, dest))
-}
-
-/// 单次下载；`-o` 与目标路径分两个参数传，避免路径含空格时被拆开。
-fn download_once(url: &str, dest: &Path) -> Result<()> {
-    let status = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--connect-timeout",
-            CONNECT_TIMEOUT,
-            "--max-time",
-            MAX_TIME,
-            "-o",
-        ])
-        .arg(dest)
-        .arg(url)
-        .status()
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Error::CurlMissing
-            } else {
-                Error::DownloadFailed {
-                    url: url.to_owned(),
-                    reason: error.to_string(),
-                }
-            }
-        })?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(Error::DownloadFailed {
-            url: url.to_owned(),
-            reason: format!("curl 退出码 {}", status.code().unwrap_or(-1)),
-        })
-    }
 }
 
 /// 下载过程中的临时文件，与目标同目录以保证 `rename` 不跨文件系统。
@@ -304,7 +127,7 @@ pub fn install(downloaded: &Path, dest: &Path) -> Result<()> {
 
 /// `upgrade` 命令入口。
 pub fn run(args: Upgrade) -> Result<()> {
-    let policy = MirrorPolicy::from_env(env::var(MIRROR_ENV).ok());
+    let policy = MirrorPolicy::from_current_env();
     let suffix = platform_suffix()?;
     let current = env!("CARGO_PKG_VERSION");
 
@@ -344,7 +167,7 @@ pub fn run(args: Upgrade) -> Result<()> {
     let asset = asset_name(&version, suffix);
     let url = download_url(&version, &asset);
     let temp = temp_path(&dest);
-    download(&url, &temp, &policy)?;
+    net::download(&url, &temp, &policy)?;
     install(&temp, &dest)?;
     println!("已更新到 v{version}：{}", dest.display());
     Ok(())
@@ -353,46 +176,6 @@ pub fn run(args: Upgrade) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 未设置或空串走默认策略，`off` 系列只走直连，其它值当前缀。
-    #[test]
-    fn mirror_policy_from_env() {
-        assert_eq!(MirrorPolicy::from_env(None), MirrorPolicy::Default);
-        assert_eq!(
-            MirrorPolicy::from_env(Some("  ".to_owned())),
-            MirrorPolicy::Default
-        );
-        for value in ["off", "NONE", "Direct"] {
-            assert_eq!(
-                MirrorPolicy::from_env(Some(value.to_owned())),
-                MirrorPolicy::Direct
-            );
-        }
-        assert_eq!(
-            MirrorPolicy::from_env(Some("https://example.com/".to_owned())),
-            MirrorPolicy::Custom("https://example.com/".to_owned())
-        );
-        assert_eq!(
-            MirrorPolicy::from_env(Some("https://example.com".to_owned())),
-            MirrorPolicy::Custom("https://example.com/".to_owned()),
-            "缺尾斜杠时补上"
-        );
-    }
-
-    /// 默认策略直连优先，其后是按序的镜像；自定义前缀失败回落直连。
-    #[test]
-    fn source_urls_follow_policy() {
-        let url = "https://github.com/o/r/releases/download/v1.0.0/a";
-        let default = MirrorPolicy::Default.source_urls(url);
-        assert_eq!(default.len(), MIRRORS.len() + 1, "直连后接全部镜像");
-        assert_eq!(default[0], url, "直连优先");
-        assert!(default[1].starts_with(MIRRORS[0]));
-
-        assert_eq!(MirrorPolicy::Direct.source_urls(url), [url]);
-
-        let custom = MirrorPolicy::Custom("https://m/".to_owned()).source_urls(url);
-        assert_eq!(custom, [format!("https://m/{url}"), url.to_owned()]);
-    }
 
     /// 五个平台映射到对应 target triple，其它平台报错。
     #[test]

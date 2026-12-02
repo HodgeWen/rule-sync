@@ -4,15 +4,22 @@
 //! 任何失败都原样向上抛，绝不降级为复制。
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::harness::{self, HARNESSES, Harness, Mode};
+use crate::output::{self, Cell, Line, Tone};
+use crate::selection;
 
 /// 原生读取的 harness 不建链。
 const SKIP_NATIVE: &str = "跳过（原生读取，无需建链）";
 /// 没有全局规则位置的 harness 不建链。
 const SKIP_UNSUPPORTED: &str = "跳过（不支持：官方无全局规则位置）";
+/// 被用户取消勾选的 harness 本次不处理。
+const SKIP_UNSELECTED: &str = "跳过（未选择，可用 rule-sync link 重新勾选）";
+
+/// 表格的列名。
+const HEADERS: [&str; 3] = ["工具", "路径", "动作"];
 
 /// 不建链的处理方式对应的跳过原因；`Mode::Link` 返回 `None`。
 fn skip_reason(mode: Mode) -> Option<&'static str> {
@@ -62,6 +69,14 @@ impl Action {
             Self::Unchanged => "跳过（已指向事实源）",
         }
     }
+
+    /// 输出的语气：真正改动过为绿，未改动为灰。
+    fn tone(self) -> Tone {
+        match self {
+            Self::Created | Self::Replaced => Tone::Good,
+            Self::Unchanged => Tone::Muted,
+        }
+    }
 }
 
 /// [`remove`] 的结果。
@@ -81,74 +96,203 @@ impl Removal {
             Self::Skipped(reason) => reason,
         }
     }
+
+    /// 输出的语气：删除为绿，跳过为灰。
+    fn tone(self) -> Tone {
+        match self {
+            Self::Removed => Tone::Good,
+            Self::Skipped(_) => Tone::Muted,
+        }
+    }
 }
 
-/// `link` 命令：为全部需要建链的 harness 建软链。
+/// `link` 命令：为选中的 harness 建软链。
 ///
 /// 事实源缺失时在碰任何目标之前整体失败，一个链接都不建。
+/// 交互选项（[`Scope`]）决定哪些 harness 参与，选择会写回 `~/.agents/rule-sync.toml`。
 /// 单个目标失败不中断其余项，全部处理完后以 [`Error::PartialFailure`] 汇总。
-pub fn create_all(force: bool) -> Result<()> {
+pub fn create_all(force: bool, scope: Scope) -> Result<()> {
     let home = harness::home_dir().ok_or(Error::HomeMissing)?;
     let source = harness::source_path(&home);
     if !source.is_file() {
         return Err(Error::SourceMissing { path: source });
     }
 
+    let Some(selection) = scope.resolve(&home)? else {
+        println!("已取消，未做任何改动");
+        return Ok(());
+    };
     let env = |name: &str| std::env::var(name).ok();
+    let mut rows = Vec::with_capacity(HARNESSES.len());
+    let mut changed = 0;
     let mut failed = 0;
     for harness in &HARNESSES {
-        let path = harness.target_path(&home, env);
-        let Some(reason) = skip_reason(harness.mode) else {
-            let path = path.expect("建链项应有全局规则路径");
-            match ensure(&source, &path, force) {
-                Ok(action) => report(harness, Some(&path), action.describe()),
-                Err(error) => {
-                    failed += 1;
-                    report(harness, Some(&path), &format!("失败：{error}"));
-                }
-            }
+        let Some(target) = link_target(&home, harness, &env, &selection) else {
+            rows.push(skipped_row(&home, harness, &selection));
             continue;
         };
-        report(harness, path.as_deref(), reason);
+        let line = match ensure(&source, &target, force) {
+            Ok(action) => {
+                if action != Action::Unchanged {
+                    changed += 1;
+                }
+                output::row(
+                    harness.name,
+                    &home,
+                    Some(&target),
+                    Cell::toned(action.tone(), action.describe()),
+                )
+            }
+            Err(error) => {
+                failed += 1;
+                failed_row(&home, harness, &target, &error)
+            }
+        };
+        rows.push(line);
+    }
+    output::print_table(&HEADERS, &rows);
+    if changed > 0 && failed == 0 {
+        println!();
+        println!("{changed} 项已更新");
     }
     finish(failed)
 }
 
-/// `unlink` 命令：删除本工具建立的软链，真实文件与错指向软链原样保留。
+/// `unlink` 命令：删除本工具为选中项建立的软链，真实文件与错指向软链原样保留。
 ///
-/// 无可删项也算成功。
-pub fn remove_all() -> Result<()> {
+/// 无可删项也算成功。范围沿用 `link` 保存的选择，避免删掉已排除项的链接。
+pub fn remove_all(scope: Scope) -> Result<()> {
     let home = harness::home_dir().ok_or(Error::HomeMissing)?;
     let source = harness::source_path(&home);
 
+    let Some(selection) = scope.resolve(&home)? else {
+        println!("已取消，未做任何改动");
+        return Ok(());
+    };
     let env = |name: &str| std::env::var(name).ok();
+    let mut rows = Vec::with_capacity(HARNESSES.len());
     let mut removed = 0;
     let mut skipped = 0;
     let mut failed = 0;
     for harness in &HARNESSES {
-        let path = harness.target_path(&home, env);
-        let Some(reason) = skip_reason(harness.mode) else {
-            let path = path.expect("建链项应有全局规则路径");
-            match remove(&source, &path) {
-                Ok(removal) => {
-                    match removal {
-                        Removal::Removed => removed += 1,
-                        Removal::Skipped(_) => skipped += 1,
-                    }
-                    report(harness, Some(&path), removal.describe());
-                }
-                Err(error) => {
-                    failed += 1;
-                    report(harness, Some(&path), &format!("失败：{error}"));
-                }
-            }
+        let Some(target) = link_target(&home, harness, &env, &selection) else {
+            skipped += 1;
+            rows.push(skipped_row(&home, harness, &selection));
             continue;
         };
-        skipped += 1;
-        report(harness, path.as_deref(), reason);
+        let line = match remove(&source, &target) {
+            Ok(removal) => {
+                match removal {
+                    Removal::Removed => removed += 1,
+                    Removal::Skipped(_) => skipped += 1,
+                }
+                output::row(
+                    harness.name,
+                    &home,
+                    Some(&target),
+                    Cell::toned(removal.tone(), removal.describe()),
+                )
+            }
+            Err(error) => {
+                failed += 1;
+                failed_row(&home, harness, &target, &error)
+            }
+        };
+        rows.push(line);
     }
+    output::print_table(&HEADERS, &rows);
+    println!();
     println!("已删除 {removed} 条链接，跳过 {skipped} 项");
     finish(failed)
+}
+
+/// 建链范围。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    /// 弹出多选，默认勾选上次保存的范围，确认后写回配置
+    Ask,
+    /// 全部 harness，不改保存的选择
+    All,
+    /// 只用命令行给定的标识
+    Only(Vec<String>),
+}
+
+impl Scope {
+    /// 由命令行开关决定范围；`--only` 优先于 `--all`。
+    pub fn from_flags(all: bool, only: Option<String>) -> Self {
+        match only {
+            Some(ids) => Self::Only(
+                ids.split(',')
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            None if all => Self::All,
+            None => Self::Ask,
+        }
+    }
+
+    /// 解析出本次要用的选择；用户在交互里取消时返回 `None`，调用方应整体中止。
+    ///
+    /// `Ask` 在非终端（管道、CI）下不弹窗，沿用保存的选择，保证脚本行为稳定。
+    fn resolve(&self, home: &Path) -> Result<Option<selection::Selection>> {
+        match self {
+            Self::Only(ids) => Ok(Some(selection::Selection::only(ids))),
+            Self::All => Ok(Some(selection::Selection::all())),
+            Self::Ask => {
+                let saved = selection::Selection::load(home)?;
+                let Some(chosen) = selection::choose(home, &saved)? else {
+                    return Ok(None);
+                };
+                if chosen != saved {
+                    chosen.save(home)?;
+                    println!("{}", chosen.describe());
+                    println!();
+                }
+                Ok(Some(chosen))
+            }
+        }
+    }
+}
+
+/// 需要建链的项返回目标路径；未被选中、原生读取与不支持的项返回 `None`。
+fn link_target(
+    home: &Path,
+    harness: &Harness,
+    env: &impl Fn(&str) -> Option<String>,
+    selection: &selection::Selection,
+) -> Option<PathBuf> {
+    if harness.mode != Mode::Link || !selection.includes(harness.id) {
+        return None;
+    }
+    Some(
+        harness
+            .target_path(home, env)
+            .expect("建链项应有全局规则路径"),
+    )
+}
+
+/// 不建链的项：路径列为占位，结论列说明跳过原因（未选择 / 原生读取 / 不支持）。
+fn skipped_row(home: &Path, harness: &Harness, selection: &selection::Selection) -> Line {
+    let reason = if harness.mode == Mode::Link && !selection.includes(harness.id) {
+        SKIP_UNSELECTED
+    } else {
+        skip_reason(harness.mode).expect("只有不建链的项才跳过")
+    };
+    output::row(harness.name, home, None, Cell::toned(Tone::Muted, reason))
+}
+
+/// 失败行：结论列写「失败」，下一行缩进给出具体原因。
+fn failed_row(home: &Path, harness: &Harness, path: &Path, error: &Error) -> Line {
+    let detail = output::abbreviate_text(home, &error.to_string());
+    output::row(
+        harness.name,
+        home,
+        Some(path),
+        Cell::toned(Tone::Bad, "失败"),
+    )
+    .note(Cell::toned(Tone::Bad, detail))
 }
 
 /// 判定目标位置当前状态，不跟随软链。
@@ -233,12 +377,6 @@ pub fn remove(source: &Path, path: &Path) -> Result<Removal> {
         Target::Other => Removal::Skipped("跳过（目录或特殊文件）"),
     };
     Ok(removal)
-}
-
-/// 打印一行结果：展示名、标识、目标路径、动作。
-fn report(harness: &Harness, path: Option<&Path>, outcome: &str) {
-    let path = path.map_or_else(|| "-".to_owned(), |path| path.display().to_string());
-    println!("{}\t{}\t{}\t{}", harness.name, harness.id, path, outcome);
 }
 
 /// 有失败项时返回汇总错误，让退出码非 0。
