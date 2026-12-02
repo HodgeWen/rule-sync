@@ -1,0 +1,51 @@
+# 开发规范
+
+## 命名
+
+- crate 名与二进制名均为 `rule-sync`
+- 模块文件用 snake_case（`harness.rs`、`link.rs`）
+- 类型 `UpperCamelCase`，函数/变量 `snake_case`，常量 `SCREAMING_SNAKE_CASE`
+- 集成测试文件放 `tests/`，按命令命名（`tests/link.rs`）
+
+## 目录与代码结构
+
+按职责分模块，一个模块一个理由变：
+
+- `src/main.rs` — 入口，只做分发
+- `src/cli.rs` — `argh` 的 `FromArgs` 结构体与命令 enum
+- `src/harness.rs` — harness 静态注册表（标识、路径模板、重定向环境变量、是否建链）
+- `src/link.rs` — 软链接建/删/判定
+- `src/status.rs` — 只读状态汇总
+- `src/doctor.rs` — 诊断与修复建议
+
+新增 harness 只改 `harness.rs` 注册表，不在别处散落路径常量。
+
+## 代码风格
+
+- 缩进 4 空格，格式化用 `cargo fmt`（默认 rustfmt 配置，不另加 `rustfmt.toml`）
+- lint 用 `cargo clippy`，默认规则集
+- 注释与文档用中文，标识符英文
+- 不引入 `anyhow` / `thiserror`，错误用 std 的自定义 enum 实现 `Display` + `std::error::Error`
+
+## 测试
+
+- 单测放模块内 `#[cfg(test)]`，覆盖纯逻辑（路径解析、环境变量优先级）
+- 集成测试放 `tests/`，用临时目录建真实软链接，**禁止触碰真实 `$HOME`**
+
+- 局部验证：`cargo test <file>` 或 `cargo test <module>::`
+- 全量：`cargo test`，默认只在 CI / 收口阶段跑
+
+## 接口
+
+CLI 子命令：`link` / `unlink` / `status` / `doctor`。
+
+- `link [--force]` — 建立软链接；目标为真实文件时默认失败
+- `unlink` — 删除由本工具建立的软链接
+- `status` — 列出各 harness 的链接状态
+- `doctor` — 诊断异常并给出修复建议
+
+## 明确禁止
+
+- 静默降级：Windows 上 symlink 失败时不得自动改为复制
+- 覆盖用户的真实规则文件（除非显式 `--force`）
+- 在测试中读写真实用户 home 目录
