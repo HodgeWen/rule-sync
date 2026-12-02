@@ -98,7 +98,12 @@ fi
 
 say "提交发版改动"
 git add Cargo.toml Cargo.lock CHANGELOG.md README.md
-git commit -m "chore(release): 发布 $TAG"
+if git diff --cached --quiet; then
+	# 首次发版时 Cargo.toml 已经是目标版本，没有可提交的改动。
+	say "版本号已是 ${VERSION}，无需发版提交"
+else
+	git commit -m "chore(release): 发布 ${TAG}"
+fi
 
 say "打 tag $TAG"
 git tag -a "$TAG" -m "$TAG"
