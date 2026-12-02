@@ -45,7 +45,7 @@ rule-sync init --lang zh      # 直接指定语言
 rule-sync init --lang en --force   # 已存在时覆盖
 ```
 
-模板不内置在二进制里，而是从仓库 `rules/AGENTS.<lang>.md` 下载，所以规则正文的修订不必重新发版。也可以自己手写：
+模板不内置在二进制里，而是从仓库 `rules/AGENTS.<lang>.md` 下载，所以规则正文的修订不必重新发版。中文模板是作者本人 `~/.agents/AGENTS.md` 的原文，英文模板按同一份内容逐条翻译，两份结构一致。也可以自己手写：
 
 ```sh
 mkdir -p ~/.agents && $EDITOR ~/.agents/AGENTS.md
@@ -128,7 +128,12 @@ RULE_SYNC_MIRROR=https://ghfast.top/ rule-sync upgrade
 | DeepSeek Harness | — | 原生读取 `~/.agents/AGENTS.md`，不建链（`DSH_HOME` 可重定向） |
 | Cursor | — | 不支持：官方无全局规则位置 |
 
-Cursor 的替代方案：项目内 `AGENTS.md`，或账户级 User Rules。
+Cursor 没有官方文档化的全局规则文件，账户级 User Rules 存在服务端，无法建链。手动方案有两种：
+
+- **祖先 `AGENTS.md`**：`ln -sfn ~/.agents/AGENTS.md ~/AGENTS.md`。Cursor 会从工作目录逐级向上找 `AGENTS.md`，因此 `$HOME` 下的项目都会读到，且不需要 frontmatter。代价是工作目录在 `$HOME` 之外（如 `/Volumes/...`、`/tmp`）时不生效。
+- **项目内 `AGENTS.md`**：按项目自行放置。
+
+`~/.cursor/rules/` 只认带 frontmatter 的 `.mdc`，把 `AGENTS.md` 放进去（或软链成 `.md`）不会被加载；`~/.cursor/plugins/local/<name>/rules/` 当前也不加载规则。
 
 注意 Trae 国内版与 WorkBuddy 都不是「拿 `AGENTS.md` 当全局文件」的 harness，而是各自的规则目录，本工具把事实源软链成该目录下的 `AGENTS.md`：
 

@@ -22,7 +22,7 @@
 
 排除项：
 
-- **Cursor** — 官方没有全局 `AGENTS.md` 位置（仅项目内 `AGENTS.md`、账户级 User Rules、版本相关的 `~/.cursor/rules/*.mdc`）。不建链，`doctor` 输出原因与替代方案。
+- **Cursor** — 官方没有文档化的全局 `AGENTS.md` 位置（仅项目内 `AGENTS.md`、账户级 User Rules、版本相关的 `~/.cursor/rules/*.mdc`）。不建链，`doctor` 输出原因与替代方案。实测（Cursor 3.32 的 agent）：从工作目录向上遍历祖先 `AGENTS.md`，因此 `$HOME/AGENTS.md` 对 `$HOME` 下的项目生效，但不覆盖 `$HOME` 之外的工作目录，且 `~/.cursor/rules/` 只认带 frontmatter 的 `.mdc`，`~/.cursor/plugins/local/<name>/rules/` 当前不加载规则——所以这不是可建链的「全局位置」，只作为 README 里的手动方案。
 - **Kimi Code / DeepSeek Harness** — 已原生读取 `~/.agents/AGENTS.md`，再建链属冗余，`status` 标为「原生读取」。
 
 用户可以在 `link` 的交互界面里取消勾选某些 harness（空格切换、回车确认、Esc 中止），选择存在 `~/.agents/rule-sync.toml` 的 `[skip]` 节，`unlink` 沿用同一范围。命令行绕开交互：`--all` 处理全部，`--only a,b` 只处理指定项。
