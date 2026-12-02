@@ -24,10 +24,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # macos-14 在本仓库不可用，两个 darwin 目标都在 macos-15 上构建：
+          # aarch64 是原生构建，x86_64 走交叉编译（已验证产出 Mach-O x86_64 且可运行）。
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
           - target: x86_64-apple-darwin
-            os: macos-14
+            os: macos-15
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
