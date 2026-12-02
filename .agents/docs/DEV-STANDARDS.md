@@ -17,6 +17,8 @@
 - `src/link.rs` — 软链接建/删/判定
 - `src/status.rs` — 只读状态汇总
 - `src/doctor.rs` — 诊断与修复建议
+- `src/upgrade.rs` — 从 GitHub Release 自更新（查版本、多源下载、原子替换）
+- `src/error.rs` — 全项目统一错误 enum
 
 新增 harness 只改 `harness.rs` 注册表，不在别处散落路径常量。
 
@@ -37,12 +39,14 @@
 
 ## 接口
 
-CLI 子命令：`link` / `unlink` / `status` / `doctor`。
+CLI 子命令：`link` / `unlink` / `status` / `doctor` / `upgrade`。
 
 - `link [--force]` — 建立软链接；目标为真实文件时默认失败
 - `unlink` — 删除由本工具建立的软链接
 - `status` — 列出各 harness 的链接状态
 - `doctor` — 诊断异常并给出修复建议
+- `upgrade [--version <x.y.z>] [--check] [--force] [--to <路径>]` — 从 GitHub Release 更新自身；版本号缺省取最新
+- `--version` — 输出当前版本号
 
 ## 明确禁止
 
