@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只构建，不创建 Release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-14
+          - target: x86_64-apple-darwin
+            os: macos-14
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+          - target: x86_64-pc-windows-msvc
+            os: windows-2022
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: 构建
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: 校验版本与 tag 一致
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          manifest=$(cargo metadata --no-deps --format-version 1 | tr ',' '\n' | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | head -1)
+          if [ "$tag" != "$manifest" ]; then
+            echo "tag v$tag 与 Cargo.toml 版本 $manifest 不一致" >&2
+            exit 1
+          fi
+
+      - name: 冒烟测试
+        shell: bash
+        run: |
+          bin="target/${{ matrix.target }}/release/rule-sync"
+          if [ "${{ runner.os }}" = "Windows" ]; then bin="$bin.exe"; fi
+          "$bin" --version
+          "$bin" --help
+
+      - name: 打包
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          ext=""
+          if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
+          asset="rule-sync-${version}-${{ matrix.target }}${ext}"
+          cp "target/${{ matrix.target }}/release/rule-sync${ext}" "$asset"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            certutil -hashfile "$asset" SHA256 | sed -n '2p' | tr -d ' \r' > "$asset.sha256"
+          else
+            shasum -a 256 "$asset" | cut -d' ' -f1 > "$asset.sha256"
+          fi
+          echo "$asset" > asset-name.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            rule-sync-*
+            asset-name.txt
+
+  test:
+    name: 测试
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  release:
+    name: 创建 GitHub Release
+    needs: [test, build]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 汇总校验和
+        run: |
+          cd dist
+          cat *.sha256 > SHA256SUMS
+          sed -n '/^- [0-9a-f]\{7\}/p' CHANGELOG.md | head -30 > release-notes.md || true
+          ls -l
+
+      - name: 发布
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/rule-sync-*
+            dist/SHA256SUMS
+          body_path: dist/release-notes.md
+          generate_release_notes: false
+          fail_on_unmatched_files: true

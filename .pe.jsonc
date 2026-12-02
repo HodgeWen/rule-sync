@@ -1,0 +1,8 @@
+{
+  // Rust 项目：release 技能只覆盖 npm / Go，Rust 按本文件与 scripts/release.sh 约定执行。
+  // 发布渠道：GitHub Release 二进制（scripts/release.sh 打 tag，CI 构建五平台）。
+  "release_mode": "public",
+  "release_kind": "app",
+  "ecosystem": "rust",
+  "entry": "scripts/release.sh"
+}
