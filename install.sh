@@ -191,6 +191,6 @@ esac
 
 say ""
 say "下一步："
-say "  1. 创建事实源 ~/.agents/AGENTS.md"
+say "  1. rule-sync init      # 下载一份全局规则模板（可选择中文 / English）"
 say "  2. rule-sync link      # 建立软链接"
 say "  3. rule-sync status    # 查看状态"
