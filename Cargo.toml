@@ -3,7 +3,11 @@ name = "rule-sync"
 version = "0.1.0"
 edition = "2024"
 description = "把 ~/.agents/AGENTS.md 软链接到各 AI harness 的全局规则位置"
+repository = "https://github.com/HodgeWen/rule-sync"
 license = "MIT"
+rust-version = "1.85"
+keywords = ["agents", "symlink", "cli", "dotfiles"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "rule-sync"
@@ -14,3 +18,7 @@ argh = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
+
+[profile.release]
+strip = true
+lto = "thin"

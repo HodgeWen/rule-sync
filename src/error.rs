@@ -7,6 +7,9 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+/// 发布仓库地址，供错误提示里给出源码构建方式。
+const REPO_URL: &str = "HodgeWen/rule-sync";
+
 /// 统一 `Result` 别名。
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -56,6 +59,33 @@ pub enum Error {
         /// 异常项数量
         count: usize,
     },
+    /// 当前平台没有对应的发布资产
+    UnsupportedPlatform {
+        /// 操作系统标识
+        os: String,
+        /// 架构标识
+        arch: String,
+    },
+    /// 系统里找不到 `curl`
+    CurlMissing,
+    /// 下载失败，各候选源均未成功
+    DownloadFailed {
+        /// 原始下载地址（不含加速前缀）
+        url: String,
+        /// 最后一次失败的原因
+        reason: String,
+    },
+    /// 解析不出最新版本号
+    VersionUnknown,
+    /// 替换可执行文件失败
+    ReplaceFailed {
+        /// 目标路径
+        path: PathBuf,
+        /// 底层错误
+        source: io::Error,
+    },
+    /// 没有给出子命令
+    NoCommand,
 }
 
 impl fmt::Display for Error {
@@ -85,6 +115,28 @@ impl fmt::Display for Error {
             Error::HomeMissing => write!(f, "无法确定用户主目录：HOME 与 USERPROFILE 均未设置"),
             Error::PartialFailure { failed } => write!(f, "{failed} 个 harness 处理失败"),
             Error::Abnormal { count } => write!(f, "诊断发现 {count} 项异常，修复建议见上"),
+            Error::UnsupportedPlatform { os, arch } => write!(
+                f,
+                "当前平台 {os}/{arch} 没有官方二进制，请从源码构建：cargo install --git https://github.com/{REPO_URL}"
+            ),
+            Error::CurlMissing => write!(
+                f,
+                "找不到系统 curl：self-update 依赖 curl 下载，请先安装 curl 或手动下载 Release 资产"
+            ),
+            Error::DownloadFailed { url, reason } => {
+                write!(f, "下载失败：{url}（{reason}）")
+            }
+            Error::VersionUnknown => write!(
+                f,
+                "解析不出最新版本号：GitHub 返回的地址里没有版本 tag，请用 --version 显式指定"
+            ),
+            Error::ReplaceFailed { path, source } => {
+                write!(f, "替换可执行文件失败：{}（{source}）", path.display())
+            }
+            Error::NoCommand => write!(
+                f,
+                "未指定子命令：可用 link、unlink、status、doctor、upgrade，用 --help 查看用法"
+            ),
         }
     }
 }
@@ -92,13 +144,20 @@ impl fmt::Display for Error {
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
-            Error::Io { source, .. } | Error::LinkFailed { source, .. } => Some(source),
+            Error::Io { source, .. }
+            | Error::LinkFailed { source, .. }
+            | Error::ReplaceFailed { source, .. } => Some(source),
             Error::SourceMissing { .. }
             | Error::TargetOccupied { .. }
             | Error::UnsupportedTarget { .. }
             | Error::HomeMissing
             | Error::PartialFailure { .. }
-            | Error::Abnormal { .. } => None,
+            | Error::Abnormal { .. }
+            | Error::UnsupportedPlatform { .. }
+            | Error::CurlMissing
+            | Error::DownloadFailed { .. }
+            | Error::VersionUnknown
+            | Error::NoCommand => None,
         }
     }
 }

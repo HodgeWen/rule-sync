@@ -7,12 +7,19 @@ use crate::error::Result;
 use crate::link;
 use crate::status;
 
+/// 当前版本号。
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// 把 ~/.agents/AGENTS.md 软链接到各 AI harness 的全局规则位置。
 #[derive(Debug, FromArgs)]
 pub struct Cli {
+    /// 显示版本号
+    #[argh(switch, short = 'V')]
+    pub version: bool,
+
     /// 子命令
     #[argh(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 /// 全部子命令。
@@ -23,6 +30,7 @@ pub enum Command {
     Unlink(Unlink),
     Status(Status),
     Doctor(Doctor),
+    Upgrade(Upgrade),
 }
 
 /// 为需要建链的 harness 建软链接。
@@ -49,12 +57,42 @@ pub struct Status {}
 #[argh(subcommand, name = "doctor")]
 pub struct Doctor {}
 
+/// 从 GitHub Release 更新自身到最新版本。
+#[derive(Debug, FromArgs)]
+#[argh(subcommand, name = "upgrade")]
+pub struct Upgrade {
+    /// 指定版本，缺省取最新
+    #[argh(option)]
+    pub version: Option<String>,
+
+    /// 只检查是否有新版本，不下载
+    #[argh(switch)]
+    pub check: bool,
+
+    /// 已是同版本时仍然重新下载
+    #[argh(switch)]
+    pub force: bool,
+
+    /// 写到指定路径，缺省覆盖当前可执行文件
+    #[argh(option)]
+    pub to: Option<std::path::PathBuf>,
+}
+
 /// 按子命令分发；`main` 只负责解析参数与映射退出码。
 pub fn run(cli: Cli) -> Result<()> {
-    match cli.command {
+    if cli.version {
+        println!("rule-sync {VERSION}");
+        return Ok(());
+    }
+    let Some(command) = cli.command else {
+        // 没有子命令也没有 --version：打印帮助后按错误退出，避免静默成功。
+        return Err(crate::error::Error::NoCommand);
+    };
+    match command {
         Command::Link(link) => link::create_all(link.force),
         Command::Unlink(_) => link::remove_all(),
         Command::Status(_) => status::run(),
         Command::Doctor(_) => doctor::run(),
+        Command::Upgrade(upgrade) => crate::upgrade::run(upgrade),
     }
 }
