@@ -82,12 +82,39 @@ try_sources() {
 }
 
 # ---- 版本 ----
+# 从 /releases/latest 的重定向终点取 tag。必须读 URL 而不是响应体：
+# 该地址返回的是整页 HTML，正文里不含可解析的版本号。
+latest_tag() {
+	url="https://github.com/$REPO/releases/latest"
+	mirrors=${RULE_SYNC_MIRROR-$DEFAULT_MIRRORS}
+	case "$mirrors" in
+	off | none | direct) candidates="$url" ;;
+	*) candidates="$url"; for prefix in $mirrors; do candidates="$candidates $prefix$url"; done ;;
+	esac
+
+	for candidate in $candidates; do
+		if command -v curl >/dev/null 2>&1; then
+			effective=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
+				--connect-timeout 10 --max-time 30 "$candidate" 2>/dev/null) || continue
+		else
+			effective=$(wget -q -S -O /dev/null --timeout=30 "$candidate" 2>&1 |
+				sed -n 's/.*[Ll]ocation: *//p' | tail -1 | tr -d '\r') || continue
+		fi
+		tag=${effective##*/}
+		case "$tag" in
+		v[0-9]*)
+			printf '%s' "$tag"
+			return 0
+			;;
+		esac
+	done
+	return 1
+}
+
 version=${RULE_SYNC_VERSION:-}
 if [ -z "$version" ]; then
-	effective=$(try_sources "https://github.com/$REPO/releases/latest" -) ||
+	version=$(latest_tag) ||
 		err "无法获取最新版本号：请设置 RULE_SYNC_VERSION 指定版本，或检查网络"
-	version=$(printf '%s' "$effective" | sed -n 's|.*/tag/v\{0,1\}\([^/]*\)$|\1|p')
-	[ -n "$version" ] || err "解析出版本号失败，请设置 RULE_SYNC_VERSION"
 fi
 version=${version#v}
 
@@ -104,22 +131,29 @@ try_sources "$url" "$tmp/$asset" || err "下载失败：$url
 国内网络可尝试：RULE_SYNC_MIRROR=https://ghfast.top/ sh install.sh"
 
 # ---- 校验 ----
+# Release 只发布合并的 SHA256SUMS，从中取本资产那一行。
 if [ "${RULE_SYNC_NO_VERIFY:-0}" != "1" ]; then
-	if try_sources "$url.sha256" "$tmp/$asset.sha256" 2>/dev/null; then
-		expected=$(tr -d ' \r\n' <"$tmp/$asset.sha256")
-		if command -v shasum >/dev/null 2>&1; then
-			actual=$(shasum -a 256 "$tmp/$asset" | cut -d' ' -f1)
-		elif command -v sha256sum >/dev/null 2>&1; then
-			actual=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
+	sums_url="https://github.com/$REPO/releases/download/v${version}/SHA256SUMS"
+	if sums=$(try_sources "$sums_url" - 2>/dev/null); then
+		expected=$(printf '%s\n' "$sums" | awk -v name="$asset" '$2 == name { print $1 }')
+		if [ -z "$expected" ]; then
+			say "提示：SHA256SUMS 里没有 ${asset}，跳过校验"
 		else
-			actual=""
-			say "提示：系统没有 shasum / sha256sum，跳过校验"
-		fi
-		if [ -n "$actual" ] && [ "$actual" != "$expected" ]; then
-			err "SHA256 校验失败：期望 ${expected}，实际 ${actual}"
+			if command -v sha256sum >/dev/null 2>&1; then
+				actual=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
+			elif command -v shasum >/dev/null 2>&1; then
+				actual=$(shasum -a 256 "$tmp/$asset" | cut -d' ' -f1)
+			else
+				actual=""
+				say "提示：系统没有 shasum / sha256sum，跳过校验"
+			fi
+			if [ -n "$actual" ] && [ "$actual" != "$expected" ]; then
+				err "SHA256 校验失败：期望 ${expected}，实际 ${actual}"
+			fi
+			[ -n "$actual" ] && say "校验通过"
 		fi
 	else
-		say "提示：该版本没有校验和文件，跳过校验"
+		say "提示：该版本没有 SHA256SUMS，跳过校验"
 	fi
 fi
 
